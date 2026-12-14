@@ -59,7 +59,12 @@ happen.
 4. The publish step runs when `npm/` is in the checkout. Delete the directory
    to drop the channel; the step then notes that it skipped.
 
-Check the package before the first real release:
+The workflow unpacks the tarball in a fresh directory and runs the launcher
+declared in its manifest with `--version`. A failed launch stops npm
+publication. The publish step uses that same tarball. GoReleaser has already
+published to GitHub at this point, so check both destinations before retrying.
+
+To inspect the package contents locally:
 
 ```sh
 node npm/prepare.mjs 0.0.1-test   # after `make release-snapshot`

@@ -55,18 +55,22 @@ Please include the following information in your report:
 
 ### Verification
 
-Use Cosign 3.1.6 or later to verify the bundle.
+The verification job downloads the published checksum file and its bundle.
+It compares the file with the digest from the release job and requires the
+exact workflow identity and GitHub OIDC issuer. For manual verification use
+Cosign 3.1.6 or later and the workflow ref that ran the release. A manual
+dispatch may run from a branch even when releasing a tag.
 
 ```bash
-# Verify checksums
-sha256sum -c checksums.txt
-
 # Verify the keyless Cosign signature: the certificate names the workflow that signed
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/__ORG__/__PROJECT_NAME__/' \
+  --certificate-identity 'https://github.com/__ORG__/__PROJECT_NAME__/.github/workflows/release.yml@refs/tags/v1.2.3' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
+
+# Compare the downloaded files with the verified checksums
+sha256sum -c checksums.txt
 ```
 
 ## Dependencies

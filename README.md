@@ -10,7 +10,7 @@ A drop-in release pipeline for Go CLI projects: GoReleaser v2, eight distributio
 - **SBOM**: SPDX JSON for archives and source
 - **Docker tags**: `:1.4.2`, the floating `:1.4` and `:latest`, each a multi-platform (amd64 + arm64) image; a prerelease gets only its own version tag and never moves `:1.4` or `:latest`
 - **Conditional secret guards**: Homebrew/Scoop/Winget/AUR gracefully skip if secrets are absent; npm needs none, it publishes over trusted publishing
-- **Post-release verification**: `go install` + `docker pull` after release
+- **Release verification** checks the packed launcher before npm publication, then verifies the published checksum digest and Cosign bundle, `go install` and the Docker image.
 - **Snapshot builds in CI**: every PR validates the full release pipeline
 - **Conventional commits**: enforced by pre-commit hook, drives changelog groups
 - **PGO infrastructure**: ready for profile-guided optimization

@@ -41,6 +41,8 @@ jobs:
       packages: write  # push the image to GHCR
       id-token: write  # keyless cosign signing, npm trusted publishing and --provenance
 
+    outputs:
+      checksum_digest: ${{ steps.checksum.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,6 +119,7 @@ jobs:
           [[ "$remote" == "$(git rev-parse "refs/tags/$TAG")" ]] || { echo "::error::Source tag changed"; exit 1; }
 
       - name: Run GoReleaser
+        id: publish
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           distribution: goreleaser
@@ -128,6 +131,13 @@ jobs:
           SCOOP_TAP_TOKEN: ${{ secrets.SCOOP_TAP_TOKEN }}
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
           AUR_KEY: ${{ secrets.AUR_KEY }}
+
+      - name: Record the published checksum digest
+        id: checksum
+        run: |
+          set -euo pipefail
+          digest="$(sha256sum dist/checksums.txt)"
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------------
       # npm distribution - runs when npm/ is in the checkout
@@ -157,9 +167,31 @@ jobs:
           # packageManager; same reason as setup-go above.
           package-manager-cache: false
 
-      - name: Publish to npm
+      - name: Test the packed npm launcher
+        id: pack
         if: hashFiles('npm/package.json.tmpl') != ''
         env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          node npm/prepare.mjs "$TAG"
+          cd npm
+          tmp="$(mktemp -d "$RUNNER_TEMP/npm-pack.XXXXXXXX")"
+          npm pack --ignore-scripts --pack-destination "$tmp"
+          # Run outside the source tree so missing files cannot come from the checkout.
+          archives=("$tmp"/*.tgz)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]] || exit 1
+          tar -xzf "${archives[0]}" -C "$tmp"
+          cd "$tmp/package"
+          launcher="$(node -p 'require("./package.json").bin["__PROJECT_NAME__"]')"
+          node "./$launcher" --version
+          echo "tarball=${archives[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to npm
+        id: npm
+        if: steps.pack.outcome == 'success'
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
           # The oldest npm that can exchange the OIDC token. Node 24.0.0 shipped
@@ -174,7 +206,6 @@ jobs:
             }
             npm_can_oidc || { echo "::error::npm $(npm --version) cannot publish with trusted publishing, which needs npm $NPM_OIDC_MIN or later - point node-version at a 24.x that bundles it (24.5+), or set NPM_TOKEN"; exit 1; }
           fi
-          node npm/prepare.mjs "$TAG"
           cd npm
           # A prerelease publishes under its channel (1.2.0-beta.1 -> beta), never
           # under `latest`, which is what every `npm i -g` resolves.
@@ -185,7 +216,7 @@ jobs:
           esac
           # --provenance ties the tarball to this workflow run. It needs the
           # id-token: write permission declared on this job.
-          if ! npm publish --provenance --access public --tag "$DIST_TAG"; then
+          if ! npm publish "$TARBALL" --provenance --access public --tag "$DIST_TAG"; then
             [ -n "$NPM_TOKEN" ] || echo "::error::npm publish failed without NPM_TOKEN - is this repository and release.yml registered as the package's trusted publisher on npmjs.com, with npm publish allowed?"
             exit 1
           fi
@@ -195,11 +226,42 @@ jobs:
         run: echo "::notice::npm/ is not in this checkout - skipping the npm publish"
 
       - name: Upload release artifacts
+        id: artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-artifacts
           path: dist/*
           retention-days: 30
+
+      - name: Go release summary
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE: ${{ steps.publish.outcome }}
+          PACK: ${{ steps.pack.outcome }}
+          NPM: ${{ steps.npm.outcome }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          {
+            printf '### Go release (%s)\n\n' "$RESULT"
+            printf -- '- GitHub — %s, tag %s\n' "$GITHUB_REPOSITORY" "${TAG//[^a-zA-Z0-9._+\/-]/?}"
+            case "$RELEASE" in
+              success) echo '- GoReleaser published the release.' ;;
+              failure|cancelled) echo '- Publication unconfirmed. Check GitHub and GHCR before retrying.' ;;
+              *) echo '- GoReleaser skipped.' ;;
+            esac
+            printf -- '- Packed npm launcher — %s\n' "$PACK"
+            case "$NPM" in
+              success) echo '- npm published.' ;;
+              failure|cancelled) echo '- npm publication unconfirmed. Check the registry before retrying.' ;;
+              *) echo '- npm skipped.' ;;
+            esac
+            printf -- '- Run artifact ID — %s\n' "${ARTIFACT_ID:-unavailable}"
+            if [[ "$RELEASE" == success && "$RESULT" != success ]]; then
+              echo '- A later step did not complete successfully. The GitHub release is already published.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   verify:
     name: Verify Release
@@ -221,6 +283,7 @@ jobs:
           cache: false
 
       - name: Verify GitHub release
+        id: github_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -229,7 +292,32 @@ jobs:
           echo "Checking release for tag: $TAG"
           gh release view "$TAG" --repo "$REPO"
 
+      - name: Install Cosign for verification
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Verify published checksum bundle
+        id: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          EXPECTED: ${{ needs.release.outputs.checksum_digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/checksums.XXXXXXXX")"
+          cd "$dir"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern checksums.txt --pattern checksums.txt.sigstore.json
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing build checksum digest"; exit 1; }
+          printf '%s  checksums.txt\n' "$EXPECTED" | sha256sum --check -
+          cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
       - name: Test installation (Go)
+        id: install
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -238,6 +326,7 @@ jobs:
           __PROJECT_NAME__ --version
 
       - name: Test Docker image
+        id: image
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -249,3 +338,19 @@ jobs:
           # private until it is made public, so a project's first release fails here.
           docker pull "$IMAGE" || { echo "::error::could not pull $IMAGE anonymously - a GHCR package first pushed from a private repository or with a PAT is private until it is made public (Package settings -> Change visibility, once); the release itself is published"; exit 1; }
           docker run --rm "$IMAGE" --version
+
+      - name: Go verification summary
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          RELEASE: ${{ steps.github_release.outcome }}
+          BUNDLE: ${{ steps.bundle.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          IMAGE: ${{ steps.image.outcome }}
+        run: |
+          {
+            printf '### Post-publication verification (%s)\n\n' "$RESULT"
+            printf -- '- GitHub release — %s\n- Signed checksums — %s\n' "$RELEASE" "$BUNDLE"
+            printf -- '- Go install — %s\n- Docker image — %s\n' "$INSTALL" "$IMAGE"
+            if [[ "$RESULT" != success ]]; then echo '- The release is published. Inspect failed checks before retrying.'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
