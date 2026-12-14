@@ -7,6 +7,11 @@ it needs no tap, no bucket and no review queue.
 
 ## How it works
 
+The advertised OS and CPU lists in `package.json.tmpl` define the required pairs.
+Staging removes any previous generated manifest. A missing, duplicate, empty or
+non-executable Unix binary blocks a new manifest. Only the universal macOS binary
+can satisfy two architecture entries.
+
 `prepare.mjs` runs after GoReleaser, reads `dist/artifacts.json`, and copies each
 binary to `dist/<platform>-<arch>` under Node's names for both. `bin/cli.js` spawns
 the one matching the machine it is running on. No postinstall, no download at

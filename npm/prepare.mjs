@@ -10,7 +10,7 @@
  *
  *   node npm/prepare.mjs <version>
  */
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -25,12 +25,16 @@ if (!version) {
 const PLATFORMS = { linux: 'linux', darwin: 'darwin', windows: 'win32' }
 const ARCHS = { amd64: 'x64', arm64: 'arm64', '386': 'ia32' }
 
+// A failed restage must not leave the previous version publishable.
+rmSync(join(here, 'package.json'), { force: true })
+const manifest = JSON.parse(readFileSync(join(here, 'package.json.tmpl'), 'utf8'))
+const expected = new Set(manifest.os.flatMap(os => manifest.cpu.map(cpu => `${os}-${cpu}`)))
 const artifacts = JSON.parse(readFileSync(join(here, '../dist/artifacts.json'), 'utf8'))
 const staging = join(here, 'dist')
 rmSync(staging, { recursive: true, force: true })
 mkdirSync(staging, { recursive: true })
 
-let staged = 0
+const staged = new Map()
 for (const artifact of artifacts) {
   if (artifact.type !== 'Binary') continue
   const platform = PLATFORMS[artifact.goos]
@@ -40,22 +44,24 @@ for (const artifact of artifacts) {
   // per-arch ones are gone. It has to be staged under each name the launcher may ask for.
   // goreleaser lists it as a Binary with goarch "all", not under a type of its own.
   const archs =
-    artifact.goarch === 'all' ? ['x64', 'arm64'] : [ARCHS[artifact.goarch]].filter(Boolean)
+    platform === 'darwin' && artifact.goarch === 'all' ? ['x64', 'arm64'] : [ARCHS[artifact.goarch]].filter(Boolean)
 
   for (const arch of archs) {
-    const target = join(staging, `${platform}-${arch}${platform === 'win32' ? '.exe' : ''}`)
-    copyFileSync(artifact.path, target)
-    staged += 1
-    console.log(`staged ${artifact.goos}/${artifact.goarch} -> ${platform}-${arch}`)
+    const key = `${platform}-${arch}`
+    if (!expected.has(key)) continue
+    if (staged.has(key)) throw new Error(`duplicate binary for ${key}`)
+    const file = statSync(artifact.path)
+    if (!file.isFile() || !file.size) throw new Error(`empty or invalid binary for ${key}`)
+    if (platform !== 'win32' && !(file.mode & 0o111)) throw new Error(`non-executable binary for ${key}`)
+    staged.set(key, artifact.path)
   }
 }
 
-if (!staged) {
-  console.error('no binaries found in dist/artifacts.json — did GoReleaser run?')
-  process.exit(1)
+const missing = [...expected].filter(key => !staged.has(key))
+if (!expected.size || missing.length) throw new Error(`missing binaries: ${missing.join(', ')}`)
+for (const [key, path] of staged) {
+  copyFileSync(path, join(staging, key.startsWith('win32-') ? key + '.exe' : key))
 }
-
-const manifest = JSON.parse(readFileSync(join(here, 'package.json.tmpl'), 'utf8'))
 manifest.version = version
 writeFileSync(join(here, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-console.log(`wrote npm/package.json at ${version} with ${staged} binaries`)
+console.log(`wrote npm/package.json at ${version} with ${staged.size} binaries`)

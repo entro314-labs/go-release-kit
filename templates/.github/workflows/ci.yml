@@ -215,6 +215,9 @@ jobs:
           # The action's default (1.51.1) predates the fix for GHSA-mw2c-m758-9v5q.
           syft-version: v1.52.0
 
+      - name: Download modules before snapshot verification
+        run: go mod download
+
       - name: Check config
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
