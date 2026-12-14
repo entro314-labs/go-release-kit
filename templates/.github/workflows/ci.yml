@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.27.1"
+  GO_VERSION: "1.27.5"
 
 jobs:
   test:
@@ -210,10 +210,10 @@ jobs:
           cache: false
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
-        with:
-          # The action's default (1.51.1) predates the fix for GHSA-mw2c-m758-9v5q.
-          syft-version: v1.52.0
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      - name: Report Syft version
+        run: syft version
 
       - name: Download modules before snapshot verification
         run: go mod download

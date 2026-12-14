@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.27.1"
+  GO_VERSION: "1.27.5"
 
 jobs:
   release:
@@ -94,16 +94,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
-        with:
-          # The action's default (1.51.1) predates the fix for GHSA-mw2c-m758-9v5q.
-          syft-version: v1.52.0
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      - name: Report Syft version
+        run: syft version
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # The installer's default (v3.0.6) predates the fix for GHSA-fx35-mq7g-6g98.
-          cosign-release: v3.1.3
+          cosign-release: v3.1.6
 
       - name: Verify release tag
         env:

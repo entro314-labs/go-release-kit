@@ -55,6 +55,8 @@ Please include the following information in your report:
 
 ### Verification
 
+Use Cosign 3.1.6 or later to verify the bundle.
+
 ```bash
 # Verify checksums
 sha256sum -c checksums.txt
